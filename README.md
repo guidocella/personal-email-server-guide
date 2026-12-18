@@ -8,7 +8,13 @@ This is tested on Debian and should work on other systems with minor modificatio
 
 Ensure that port 25 is open on your server, or you'll have to ask your VPS provider to open it. If you use zsh, you can open a TCP socket on your server with `zmodload zsh/net/tcp; ztcp -l 25`, and check that you can connect to it from your machine with `zmodload zsh/net/tcp; ztcp your_server.com 25`. Otherwise, you can use netcat.
 
-If you don't have it already, set up a website with Apache or Nginx, so you can get a free TLS certificate for it with Let's encrypt / certbot. It doesn't have to be the same domain as your email's sender domain.
+If you don't have it already, set up a website with Caddy, which automatically gets a free TLS certificate for it. It doesn't have to be the same domain as your email's sender domain. A minimal `/etc/caddy/Caddyfile` is:
+
+```
+<server_hostname.com> {
+	respond "Hello"
+}
+```
 
 Set your server's hostname to the domain with TLS. On GNU/Linux, you do this with `hostnamectl set-hostname $domain`.
 
@@ -20,16 +26,34 @@ To prevent cron from spamming you with local emails, append `>/dev/null 2>&1` to
 
 Install opensmtpd from your package manager, unless you're using OpenBSD where it is preinstalled.
 
-Give the `opensmtpd` user permission to read Let's encrypt's certificates, for example with:
+Caddy stores certificates in a directory only it can read, so copy the certificate where the `opensmtpd` user can read it every time Caddy renews it. Give OpenSMTPD access through a group:
 
 ```
 groupadd tls-cert -U opensmtpd
-chmod o+x /etc/letsencrypt/{live,archive}
-chgrp -R tls-cert /etc/letsencrypt/{live,archive}/<server_hostname.com>
-chmod g+r /etc/letsencrypt/archive/<server_hostname.com>/privkey*
 ```
 
-You can find more details at https://www.unrealircd.org/docs/Setting_up_certbot_for_use_with_UnrealIRCd#Tweaking_permissions_on_the_key_file
+Create `/etc/systemd/system/copy-cert.path` to copy the certificate when it changes:
+
+```
+[Path]
+PathChanged=/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/<server_hostname.com>/<server_hostname.com>.crt
+
+[Install]
+WantedBy=paths.target
+```
+
+And `/etc/systemd/system/copy-cert.service`:
+
+```
+[Service]
+Type=oneshot
+Environment=DIR=/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/<server_hostname.com>
+ExecStart=install -D -m 644 ${DIR}/<server_hostname.com>.crt /etc/ssl/caddy/fullchain.pem
+ExecStart=install -m 640 -g tls-cert ${DIR}/<server_hostname.com>.key /etc/ssl/caddy/privkey.pem
+ExecStart=systemctl try-restart opensmtpd
+```
+
+Then run `systemctl enable --now copy-cert.path && systemctl start copy-cert`.
 
 You can do DKIM signing with filter-dkimsign or rspamd:
 
